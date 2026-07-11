@@ -3,8 +3,9 @@ import { fetchGoldCandles } from "./dataSources/gold.js";
 import { generateSignal } from "./strategy.js";
 import { notifyConsole } from "./notify/console.js";
 import { notifyTelegram } from "./notify/telegram.js";
-import { isTelegramConfigured } from "./config.js";
-import type { AssetConfig, Candle, Signal, SignalAction, StrategyParams } from "./types.js";
+import { isTelegramConfigured, isTradingActive, tradingParams } from "./config.js";
+import { checkStopLossTakeProfit, handleSignal } from "./trader.js";
+import type { AssetConfig, Candle, Signal, StrategyParams } from "./types.js";
 
 async function fetchCandles(asset: AssetConfig, interval: string): Promise<Candle[]> {
   if (asset.assetClass === "metal") {
@@ -13,8 +14,16 @@ async function fetchCandles(asset: AssetConfig, interval: string): Promise<Candl
   return fetchBinanceKlines(asset.symbol, interval);
 }
 
-/** Tracks the last actionable (non-HOLD) signal per asset so we only notify on changes. */
-const lastActionByAsset = new Map<string, SignalAction>();
+async function notify(message: string): Promise<void> {
+  await notifyConsole(message);
+  if (isTelegramConfigured()) {
+    try {
+      await notifyTelegram(message);
+    } catch (err) {
+      console.error("Telegram notification failed:", (err as Error).message);
+    }
+  }
+}
 
 export async function checkAsset(
   asset: AssetConfig,
@@ -23,23 +32,23 @@ export async function checkAsset(
 ): Promise<Signal | null> {
   const candles = await fetchCandles(asset, interval);
   const signal = generateSignal(candles, params);
+  const tradingActive = isTradingActive();
 
   console.log(
     `[${asset.label}] ${signal.action} @ ${signal.price.toFixed(2)} (RSI ${signal.rsi.toFixed(1)})`,
   );
 
-  const lastAction = lastActionByAsset.get(asset.symbol);
-  const isNewActionableSignal = signal.action !== "HOLD" && signal.action !== lastAction;
+  // Check stop-loss/take-profit on every poll, independent of the strategy
+  // signal, since price can breach a level between signal changes.
+  const slTpMessage = await checkStopLossTakeProfit(asset, signal.price, tradingActive);
+  if (slTpMessage) {
+    await notify(slTpMessage);
+  }
 
-  if (isNewActionableSignal) {
-    lastActionByAsset.set(asset.symbol, signal.action);
-    await notifyConsole(asset, signal);
-    if (isTelegramConfigured()) {
-      try {
-        await notifyTelegram(asset, signal);
-      } catch (err) {
-        console.error(`[${asset.label}] Telegram notification failed:`, (err as Error).message);
-      }
+  if (signal.action !== "HOLD") {
+    const message = await handleSignal(asset, signal, tradingParams, tradingActive);
+    if (message) {
+      await notify(message);
     }
   }
 

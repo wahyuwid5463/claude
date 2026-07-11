@@ -1,5 +1,5 @@
 import "dotenv/config";
-import type { AssetConfig, StrategyParams } from "./types.js";
+import type { AssetConfig, StrategyParams, TradingParams } from "./types.js";
 
 function parseBool(value: string | undefined, fallback: boolean): boolean {
   if (value === undefined || value === "") return fallback;
@@ -8,6 +8,11 @@ function parseBool(value: string | undefined, fallback: boolean): boolean {
 
 function parseIntEnv(value: string | undefined, fallback: number): number {
   const parsed = Number.parseInt(value ?? "", 10);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function parseFloatEnv(value: string | undefined, fallback: number): number {
+  const parsed = Number.parseFloat(value ?? "");
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
@@ -23,6 +28,7 @@ export const assets: AssetConfig[] = [
     label: `${symbol.replace(/USDT$/, "")}/USDT`,
     assetClass: "crypto" as const,
     symbol,
+    executionSymbol: symbol,
   })),
   ...(watchXau
     ? [
@@ -30,6 +36,9 @@ export const assets: AssetConfig[] = [
           label: "XAU/USD",
           assetClass: "metal" as const,
           symbol: "XAUUSD",
+          // Gold has no direct Binance spot pair; orders execute against
+          // PAXGUSDT (PAX Gold, backed 1:1 by physical gold) instead.
+          executionSymbol: "PAXGUSDT",
         },
       ]
     : []),
@@ -53,4 +62,27 @@ export const telegram = {
 
 export function isTelegramConfigured(): boolean {
   return telegram.botToken.length > 0 && telegram.chatId.length > 0;
+}
+
+export const binance = {
+  apiKey: process.env.BINANCE_API_KEY ?? "",
+  apiSecret: process.env.BINANCE_API_SECRET ?? "",
+  baseUrl: process.env.BINANCE_BASE_URL ?? "https://api.binance.com",
+};
+
+export function isBinanceTradingConfigured(): boolean {
+  return binance.apiKey.length > 0 && binance.apiSecret.length > 0;
+}
+
+export const tradingParams: TradingParams = {
+  // Defaults to false so the bot never places real orders unless you
+  // explicitly opt in via .env. Requires BINANCE_API_KEY/SECRET too.
+  enabled: parseBool(process.env.TRADING_ENABLED, false),
+  orderSizeUsdt: parseFloatEnv(process.env.ORDER_SIZE_USDT, 10),
+  stopLossPct: parseFloatEnv(process.env.STOP_LOSS_PCT, 0.05),
+  takeProfitPct: parseFloatEnv(process.env.TAKE_PROFIT_PCT, 0.1),
+};
+
+export function isTradingActive(): boolean {
+  return tradingParams.enabled && isBinanceTradingConfigured();
 }
